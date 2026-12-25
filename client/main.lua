@@ -7,15 +7,35 @@ local minSpeeds = {
     harness = config.harness.minSpeed / speedMultiplier
 }
 
+local audioBank = 'audiodirectory/seatbelt_sounds'
+
 -- Functions
 local function playBuckleSound(seatbelt)
-    qbx.loadAudioBank('audiodirectory/seatbelt_sounds')
-    qbx.playAudio({
-        audioName = seatbelt and 'carbuckle' or 'carunbuckle',
-        audioRef = 'seatbelt_soundset',
-        source = cache.ped
-    })
-    ReleaseNamedScriptAudioBank('audiodirectory/seatbelt_sounds')
+    CreateThread(function()
+        if pcall(lib.requestAudioBank, audioBank, 2000) then
+            qbx.playAudio({
+                audioName = seatbelt and 'carbuckle' or 'carunbuckle',
+                audioRef = 'seatbelt_soundset',
+                audioSource = cache.ped
+            })
+        end
+        ReleaseNamedScriptAudioBank(audioBank)
+    end)
+end
+
+local function setSeatbelt(isOn)
+    playerState.seatbelt = isOn
+    SetFlyThroughWindscreenParams(isOn and minSpeeds.buckled or minSpeeds.unbuckled, 1.0, 17.0, 10.0)
+end
+
+local function setHarness(isOn)
+    playerState.harness = isOn
+    if config.harness.disableFlyingThroughWindscreen then
+        SetPedConfigFlag(cache.ped, 32, not isOn) -- PED_FLAG_CAN_FLY_THRU_WINDSCREEN
+    else
+        local minSpeed = isOn and minSpeeds.harness or (playerState.seatbelt and minSpeeds.buckled or minSpeeds.unbuckled)
+        SetFlyThroughWindscreenParams(minSpeed, 1.0, 17.0, 10.0)
+    end
 end
 
 local function toggleSeatbelt()
@@ -24,29 +44,20 @@ local function toggleSeatbelt()
         return
     end
     local seatbeltOn = not playerState.seatbelt
-    playerState.seatbelt = seatbeltOn
-    SetFlyThroughWindscreenParams(seatbeltOn and minSpeeds.buckled or minSpeeds.unbuckled, 1.0, 17.0, 10.0)
+    setSeatbelt(seatbeltOn)
     TriggerEvent('seatbelt:client:ToggleSeatbelt')
     playBuckleSound(seatbeltOn)
 end
 
 local function toggleHarness()
     local harnessOn = not playerState.harness
-    playerState.harness = harnessOn
+    setHarness(harnessOn)
     TriggerEvent('seatbelt:client:ToggleSeatbelt')
     playBuckleSound(harnessOn)
-
-    local canFlyThroughWindscreen = not harnessOn
-    if config.harness.disableFlyingThroughWindscreen then
-        SetPedConfigFlag(cache.ped, 32, canFlyThroughWindscreen) -- PED_FLAG_CAN_FLY_THRU_WINDSCREEN
-    else
-        local minSpeed = harnessOn and minSpeeds.harness or (playerState.seatbelt and minSpeeds.buckled or minSpeeds.unbuckled)
-        SetFlyThroughWindscreenParams(minSpeed, 1.0, 17.0, 10.0)
-    end
 end
 
-local function seatbelt()
-    while cache.vehicle do
+local function seatbelt(vehicle)
+    while cache.vehicle == vehicle do
         local sleep = 1000
         if playerState.seatbelt or playerState.harness then
             sleep = 0
@@ -55,8 +66,6 @@ local function seatbelt()
         end
         Wait(sleep)
     end
-    playerState.seatbelt = false
-    playerState.harness = false
 end
 
 -- Export
@@ -69,12 +78,19 @@ exports('HasHarness', HasHarness)
 
 -- Main Thread
 CreateThread(function()
-    SetFlyThroughWindscreenParams(minSpeeds.unbuckled, 1.0, 17.0, 10.0)
+    local vehicle = cache.vehicle
+    setSeatbelt(vehicle and playerState.seatbelt or false)
+    if playerState.harness then setHarness(vehicle ~= false) end
+    if vehicle then seatbelt(vehicle) end
 end)
 
-lib.onCache('vehicle', function()
+lib.onCache('vehicle', function(vehicle)
+    if playerState.harness then setHarness(false) end
+    if playerState.seatbelt then setSeatbelt(false) end
+    if not vehicle then return end
+
     Wait(500)
-    seatbelt()
+    seatbelt(vehicle)
 end)
 
 -- Events
@@ -84,9 +100,10 @@ RegisterNetEvent('qbx_seatbelt:client:UseHarness', function(ItemData)
         return
     end
 
-    local class = GetVehicleClass(cache.vehicle)
+    local vehicle = cache.vehicle
+    local class = GetVehicleClass(vehicle)
 
-    if not cache.vehicle or class == 8 or class == 13 or class == 14 then
+    if not vehicle or class == 8 or class == 13 or class == 14 then
         exports.qbx_core:Notify(locale('notify.notInCar'), 'error')
         return
     end
@@ -102,6 +119,18 @@ RegisterNetEvent('qbx_seatbelt:client:UseHarness', function(ItemData)
                 combat = true
             }
         }) then
+            if playerState.harness then return end
+
+            if cache.vehicle ~= vehicle then
+                exports.qbx_core:Notify(locale('notify.notInCar'), 'error')
+                return
+            end
+
+            if playerState.seatbelt then
+                exports.qbx_core:Notify(locale('error.seatbelton'), 'error')
+                return
+            end
+
             TriggerServerEvent('qbx_seatbelt:server:equip', ItemData.slot)
             toggleHarness()
         end
@@ -115,7 +144,7 @@ RegisterNetEvent('qbx_seatbelt:client:UseHarness', function(ItemData)
             disable = {
                 combat = true
             }
-        }) then
+        }) and playerState.harness then
             toggleHarness()
         end
     end
